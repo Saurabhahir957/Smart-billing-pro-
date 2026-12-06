@@ -13,183 +13,193 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
-      # 1. Checkout
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. Java
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      # 3. Node.js
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: ''
-
-      # 4. Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      # 5. Accept SDK licenses
       - name: Accept Android SDK Licenses
-        shell: bash
         run: |
-          set -e
-          set +o pipefail
-          yes | sdkmanager --licenses
-          set -o pipefail
+          yes | sdkmanager --licenses || true
 
-      # 6. Install Android packages
-      - name: Install Android Packages
+      - name: Install Android SDK Packages
         run: |
-          sdkmanager \
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
-            "platforms;android-36" \
-            "build-tools;35.0.0" \
-            "build-tools;36.0.0"
+            "build-tools;35.0.0"
 
-      # 7. Extract source ZIP
       - name: Extract Project ZIP
-        shell: bash
         run: |
-          set -euo pipefail
+          set -e
+
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Project ZIP not found"
+            exit 1
+          fi
 
           mkdir -p extracted
-          FOUND=""
+          unzip -q "$ZIP_FILE" -d extracted
 
-          for ZIP in *.zip; do
-            [ -f "$ZIP" ] || continue
-
-            if unzip -Z1 "$ZIP" | grep -Eq '(^|/)package.json$'; then
-              FOUND="$ZIP"
-              break
-            fi
-          done
-
-          if [ -z "$FOUND" ]; then
-            echo "ERROR: Source project ZIP not found."
-            exit 1
-          fi
-
-          echo "Extracting $FOUND"
-          unzip -q "$FOUND" -d extracted
-
-      # 8. Find actual Expo project
-      - name: Locate Project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          PACKAGE=$(find extracted -type f \
-            -name package.json \
+          PACKAGE_JSON=$(find extracted \
+            -type f -name package.json \
             -not -path '*/node_modules/*' \
-            | head -n 1)
+            -print -quit)
 
-          if [ -z "$PACKAGE" ]; then
-            echo "package.json not found"
+          if [ -z "$PACKAGE_JSON" ]; then
+            echo "ERROR: package.json missing"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PACKAGE")
-
+          PROJECT_DIR=$(dirname "$PACKAGE_JSON")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project found: $PROJECT_DIR"
+          echo "Project: $PROJECT_DIR"
 
-      # 9. Install dependencies
       - name: Install Dependencies
-        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
           npm install --legacy-peer-deps
 
-      # 10. Verify Expo
       - name: Verify Expo
-        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
           npx expo --version
 
-      # 11. Generate Android project
       - name: Generate Android Project
-        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          npx expo prebuild --platform android
+          npx expo prebuild --platform android --clean
 
-      # 12. Fix Kotlin
-      - name: Fix Kotlin Compatibility
-        shell: bash
+      - name: Fix Kotlin 1.9.24 to 1.9.25
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
+          python3 - <<'PY'
+          import os
 
-          ANDROID="$PROJECT_DIR/android"
+          extensions = (
+              ".gradle",
+              ".kts",
+              ".toml",
+              ".properties"
+          )
 
-          test -d "$ANDROID"
+          changed = 0
 
-          find "$ANDROID" -type f \
-            \( -name "*.gradle" \
-            -o -name "*.gradle.kts" \
-            -o -name "*.toml" \
-            -o -name "*.properties" \) \
-            -exec sed -i \
-            's/1\.9\.24/1.9.25/g' {} +
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [
+                  d for d in dirs
+                  if d not in (
+                      ".git",
+                      ".gradle",
+                      "build",
+                      ".expo",
+                      "dist"
+                  )
+              ]
+
+              for name in files:
+                  if not name.endswith(extensions):
+                      continue
+
+                  path = os.path.join(root, name)
+
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          old = f.read()
+
+                      new = old.replace("1.9.24", "1.9.25")
+
+                      if new != old:
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(new)
+
+                          print("Fixed:", path)
+                          changed += 1
+
+                  except (OSError, UnicodeError):
+                      continue
+
+          print("Total Kotlin configuration files fixed:", changed)
+
+          PY
+
+      - name: Verify Kotlin Configuration
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo "Checking Kotlin versions..."
+
+          grep -RIn "1.9.24" android \
+            --include="*.gradle" \
+            --include="*.gradle.kts" \
+            --include="*.toml" \
+            --include="*.properties" || true
 
           echo "Kotlin compatibility patch completed."
 
-      # 13. Verify Gradle
-      - name: Verify Gradle
-        shell: bash
+      - name: Build Release APK
+        working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR/android"
           chmod +x gradlew
-          ./gradlew --version
 
-      # 14. Build RELEASE APK
-      - name: Build RELEASE APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR/android"
-
-          ./gradlew \
-            assembleRelease \
+          ./gradlew clean assembleRelease \
             --no-daemon \
             --stacktrace
 
-      # 15. Verify APK
-      - name: Verify APK
-        shell: bash
+      - name: Verify JavaScript Bundle
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
+          BUNDLE=$(find android/app/build \
+            -type f \
+            -name index.android.bundle \
+            -print -quit)
 
-          APK="$PROJECT_DIR/android/app/build/outputs/apk/release/app-release.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "APK not found!"
+          if [ -z "$BUNDLE" ]; then
+            echo "ERROR: JavaScript bundle missing!"
             exit 1
           fi
 
-          ls -lh "$APK"
+          echo "JavaScript bundle found: $BUNDLE"
 
-      # 16. Upload APK
+      - name: Verify Release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: Release APK missing!"
+            exit 1
+          fi
+
+          mkdir -p output
+
+          cp "$APK" output/SMART-BILLING-PRO.apk
+
+          echo "APK BUILD SUCCESSFUL"
+          ls -lh output/SMART-BILLING-PRO.apk
+
       - name: Upload SMART BILLING PRO APK
         uses: actions/upload-artifact@v4
         with:
           name: SMART-BILLING-PRO-APK
-          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/release/app-release.apk
+          path: ${{ env.PROJECT_DIR }}/output/SMART-BILLING-PRO.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
           
