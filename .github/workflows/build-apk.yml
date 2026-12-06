@@ -15,22 +15,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP
+      - name: Find and Extract Project ZIP
         run: |
-          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)"
+          ZIP_FILE=$(find . -maxdepth 1 -iname "*.zip" -type f | head -n 1)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "Project ZIP not found"
+            echo "ERROR: Project ZIP not found"
             exit 1
           fi
 
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_DIR="$(find extracted -name package.json -type f -printf '%h\n' | head -n 1)"
+          PROJECT_DIR=$(find extracted -name package.json \
+            -not -path '*/node_modules/*' \
+            -type f | head -n 1 | xargs dirname)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "package.json not found"
+            echo "ERROR: package.json not found"
             exit 1
           fi
 
@@ -40,6 +42,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -48,41 +51,37 @@ jobs:
           java-version: "17"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
-    
+        uses: android-actions/setup-android@v3
 
-      - name: Install Android packages
+      - name: Install Android SDK Packages
         run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Install dependencies
+          yes | sdkmanager --licenses || true
+
+      - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: npm install --legacy-peer-deps
 
-      - name: Generate Android project
+      - name: Generate Android Project
         working-directory: ${{ env.PROJECT_DIR }}
-        run: npx expo prebuild --platform android
+        run: npx expo prebuild --platform android --clean
 
-      - name: Fix Kotlin version
+      - name: Fix Kotlin Version
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          echo "Checking Kotlin configuration..."
+          echo "Searching for Kotlin 1.9.24..."
 
-          grep -RIn "1.9.24" android \
-            --include="*.gradle" \
-            --include="*.gradle.kts" \
-            --include="*.properties" || true
+          find android -type f \( \
+            -name "*.gradle" -o \
+            -name "*.gradle.kts" \
+          \) -exec sed -i 's/1\.9\.24/1.9.25/g' {} +
 
-          find android -type f \( -name "*.gradle" -o -name "*.gradle.kts" -o -name "*.properties" \) \
-            -exec sed -i 's/1\.9\.24/1.9.25/g' {} +
-
-          echo "Kotlin version updated."
-          grep -RIn "1.9.25" android \
-            --include="*.gradle" \
-            --include="*.gradle.kts" \
-            --include="*.properties" || true
+          echo "Checking Kotlin configuration:"
+          grep -R "kotlin" android/build.gradle android/gradle.properties || true
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}/android
