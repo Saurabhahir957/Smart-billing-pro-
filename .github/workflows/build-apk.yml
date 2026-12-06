@@ -1,5 +1,5 @@
 
-name: Build SMART BILLING PRO RELEASE APK
+name: Build SMART BILLING PRO APK
 
 on:
   workflow_dispatch:
@@ -13,131 +13,183 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
+      # 1. Checkout
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Setup Java
+      # 2. Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
+      # 3. Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: ''
+
+      # 4. Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
 
-      - name: Accept Android Licenses
-        run: |
-          yes | sdkmanager --licenses || true
-
-      - name: Install Android SDK
-        run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Extract Project ZIP
+      # 5. Accept SDK licenses
+      - name: Accept Android SDK Licenses
+        shell: bash
         run: |
           set -e
+          set +o pipefail
+          yes | sdkmanager --licenses
+          set -o pipefail
 
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
+      # 6. Install Android packages
+      - name: Install Android Packages
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "Project ZIP not found"
+      # 7. Extract source ZIP
+      - name: Extract Project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p extracted
+          FOUND=""
+
+          for ZIP in *.zip; do
+            [ -f "$ZIP" ] || continue
+
+            if unzip -Z1 "$ZIP" | grep -Eq '(^|/)package.json$'; then
+              FOUND="$ZIP"
+              break
+            fi
+          done
+
+          if [ -z "$FOUND" ]; then
+            echo "ERROR: Source project ZIP not found."
             exit 1
           fi
 
-          mkdir -p extracted
-          unzip -q "$ZIP_FILE" -d extracted
+          echo "Extracting $FOUND"
+          unzip -q "$FOUND" -d extracted
 
-          PACKAGE_JSON=$(find extracted \
-            -type f -name package.json \
+      # 8. Find actual Expo project
+      - name: Locate Project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PACKAGE=$(find extracted -type f \
+            -name package.json \
             -not -path '*/node_modules/*' \
-            -print -quit)
+            | head -n 1)
 
-          if [ -z "$PACKAGE_JSON" ]; then
+          if [ -z "$PACKAGE" ]; then
             echo "package.json not found"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PACKAGE_JSON")
+          PROJECT_DIR=$(dirname "$PACKAGE")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
 
+      # 9. Install dependencies
       - name: Install Dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
           npm install --legacy-peer-deps
 
+      # 10. Verify Expo
       - name: Verify Expo
-        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
           npx expo --version
 
+      # 11. Generate Android project
       - name: Generate Android Project
-        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          npx expo prebuild --platform android --clean
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          npx expo prebuild --platform android
 
+      # 12. Fix Kotlin
       - name: Fix Kotlin Compatibility
-        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import os
+          set -euo pipefail
 
-          for root, dirs, files in os.walk("android"):
-              dirs[:] = [d for d in dirs if d not in
-                         ("build", ".gradle")]
+          ANDROID="$PROJECT_DIR/android"
 
-              for name in files:
-                  if name.endswith((".gradle", ".gradle.kts",
-                                    ".properties", ".toml")):
-                      path = os.path.join(root, name)
-                      try:
-                          with open(path, encoding="utf-8") as f:
-                              old = f.read()
-                          new = old.replace("1.9.24", "1.9.25")
-                          if new != old:
-                              with open(path, "w", encoding="utf-8") as f:
-                                  f.write(new)
-                              print("Updated:", path)
-                      except (OSError, UnicodeError):
-                          pass
-          PY
+          test -d "$ANDROID"
 
-      - name: Build RELEASE APK
-        working-directory: ${{ env.PROJECT_DIR }}/android
+          find "$ANDROID" -type f \
+            \( -name "*.gradle" \
+            -o -name "*.gradle.kts" \
+            -o -name "*.toml" \
+            -o -name "*.properties" \) \
+            -exec sed -i \
+            's/1\.9\.24/1.9.25/g' {} +
+
+          echo "Kotlin compatibility patch completed."
+
+      # 13. Verify Gradle
+      - name: Verify Gradle
+        shell: bash
         run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR/android"
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew --version
 
-      - name: Verify Release APK
-        working-directory: ${{ env.PROJECT_DIR }}
+      # 14. Build RELEASE APK
+      - name: Build RELEASE APK
+        shell: bash
         run: |
-          APK="android/app/build/outputs/apk/release/app-release.apk"
+          set -euo pipefail
+          cd "$PROJECT_DIR/android"
 
-          if [ ! -s "$APK" ]; then
-            echo "Release APK not generated"
-            find android/app/build/outputs -type f -name "*.apk"
+          ./gradlew \
+            assembleRelease \
+            --no-daemon \
+            --stacktrace
+
+      # 15. Verify APK
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$PROJECT_DIR/android/app/build/outputs/apk/release/app-release.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "APK not found!"
             exit 1
           fi
 
           ls -lh "$APK"
 
-      - name: Upload Final APK
+      # 16. Upload APK
+      - name: Upload SMART BILLING PRO APK
         uses: actions/upload-artifact@v4
         with:
-          name: SMART-BILLING-PRO-FINAL-APK
+          name: SMART-BILLING-PRO-APK
           path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
           
