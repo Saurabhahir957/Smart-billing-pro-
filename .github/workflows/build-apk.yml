@@ -15,8 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -31,27 +35,52 @@ jobs:
           java-version: "17"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager --install \
+          echo "Checking Android SDK..."
+
+          SDK_ROOT="$ANDROID_HOME"
+
+          if [ ! -d "$SDK_ROOT/cmdline-tools" ]; then
+            echo "Android command-line tools not found"
+            exit 1
+          fi
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager \
+            | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"
+            exit 1
+          fi
+
+          echo "Found SDK Manager: $SDKMANAGER"
+
+          "$SDKMANAGER" \
+            --sdk_root="$SDK_ROOT" \
+            --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Extract project ZIP
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK_ROOT" \
+            --licenses || true
+
+      - name: Extract Project ZIP
         run: |
-          ZIP_FILE=$(find . -maxdepth 1 -type f \
-            -iname "*.zip" | head -n 1)
+          ZIP_FILE=$(find . -maxdepth 1 \
+            -type f -iname "*.zip" | head -n 1)
 
           if [ -z "$ZIP_FILE" ]; then
             echo "ERROR: Project ZIP not found"
             exit 1
           fi
 
+          echo "Found ZIP: $ZIP_FILE"
+
           mkdir -p extracted
+
           unzip -q "$ZIP_FILE" -d extracted
 
           PACKAGE_FILE=$(find extracted \
@@ -68,52 +97,51 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project: $PROJECT_DIR"
+          echo "Project directory: $PROJECT_DIR"
 
-      - name: Install dependencies
+      - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          npm install --legacy-peer-deps \
-            --no-audit --no-fund
+          npm install \
+            --legacy-peer-deps \
+            --no-audit \
+            --no-fund
 
-      - name: Generate Android project
+      - name: Check Project
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          node --version
+          npm --version
+          npx expo --version
+
+      - name: Generate Android Project
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           npx expo prebuild \
             --platform android \
             --clean
 
-      - name: Fix Kotlin compatibility
+      - name: Configure Kotlin
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          echo "Configuring Kotlin 1.9.25"
+          FILE="android/gradle.properties"
 
-          mkdir -p android
-
-          if grep -q '^android.kotlinVersion=' android/gradle.properties; then
+          if grep -q '^android.kotlinVersion=' "$FILE"; then
             sed -i \
               's/^android.kotlinVersion=.*/android.kotlinVersion=1.9.25/' \
-              android/gradle.properties
+              "$FILE"
           else
-            echo 'android.kotlinVersion=1.9.25' \
-              >> android/gradle.properties
+            echo 'android.kotlinVersion=1.9.25' >> "$FILE"
           fi
 
-          find android -type f \
-            \( -name "*.gradle" -o \
-               -name "*.gradle.kts" -o \
-               -name "gradle.properties" \) \
-            -exec sed -i 's/1\.9\.24/1.9.25/g' {} +
-
           echo "Kotlin configuration:"
-          grep -R "kotlinVersion\|android.kotlinVersion" \
-            android --include="*.gradle" \
-            --include="*.properties" || true
+          grep 'android.kotlinVersion' "$FILE"
 
       - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
+
           ./gradlew assembleDebug \
             --no-daemon \
             --stacktrace
@@ -123,12 +151,12 @@ jobs:
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK not generated"
+          if [ ! -f "$APK" ]; then
+            echo "APK NOT FOUND"
             exit 1
           fi
 
-          echo "APK successfully generated:"
+          echo "APK BUILD SUCCESSFUL"
           ls -lh "$APK"
 
       - name: Upload APK
