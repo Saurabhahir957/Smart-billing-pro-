@@ -16,40 +16,35 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "20"
 
-      # 3. Setup Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 4. Setup Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
+        uses: android-actions/setup-android@v3
 
-      # 5. Install Android packages
-      - name: Install Android SDK Packages
+      - name: Install Android SDK packages
         run: |
+          yes | sdkmanager --licenses
           sdkmanager --install \
+            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      # 6. Find and extract project ZIP
-      - name: Extract Project ZIP
+      - name: Extract project ZIP
         run: |
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
+          ZIP_FILE=$(find . -maxdepth 1 -type f \
+            -iname "*.zip" | head -n 1)
 
           if [ -z "$ZIP_FILE" ]; then
             echo "ERROR: Project ZIP not found"
@@ -59,51 +54,70 @@ jobs:
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_DIR=$(find extracted \
+          PACKAGE_FILE=$(find extracted \
             -type f -name package.json \
             -not -path '*/node_modules/*' \
-            -print -quit | xargs dirname)
+            -print -quit)
 
-          if [ -z "$PROJECT_DIR" ]; then
+          if [ -z "$PACKAGE_FILE" ]; then
             echo "ERROR: package.json not found"
             exit 1
           fi
 
+          PROJECT_DIR=$(dirname "$PACKAGE_FILE")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project found: $PROJECT_DIR"
+          echo "Project: $PROJECT_DIR"
 
-      # 7. Install project dependencies
-      - name: Install Dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npm install --legacy-peer-deps
-
-      # 8. Generate Android project
-      - name: Generate Android Project
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npx expo prebuild --platform android --clean
-
-      # 9. Fix Kotlin compatibility
-      - name: Fix Kotlin Version
+      - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          find android -type f \( \
-            -name "*.gradle" -o \
-            -name "*.gradle.kts" -o \
-            -name "gradle.properties" \
-          \) -exec sed -i 's/1\.9\.24/1.9.25/g' {} +
+          npm install --legacy-peer-deps \
+            --no-audit --no-fund
+
+      - name: Generate Android project
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npx expo prebuild \
+            --platform android \
+            --clean
+
+      - name: Fix Kotlin compatibility
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo "Configuring Kotlin 1.9.25"
+
+          mkdir -p android
+
+          if grep -q '^android.kotlinVersion=' android/gradle.properties; then
+            sed -i \
+              's/^android.kotlinVersion=.*/android.kotlinVersion=1.9.25/' \
+              android/gradle.properties
+          else
+            echo 'android.kotlinVersion=1.9.25' \
+              >> android/gradle.properties
+          fi
+
+          find android -type f \
+            \( -name "*.gradle" -o \
+               -name "*.gradle.kts" -o \
+               -name "gradle.properties" \) \
+            -exec sed -i 's/1\.9\.24/1.9.25/g' {} +
 
           echo "Kotlin configuration:"
-          grep -R "1.9.25" android || true
+          grep -R "kotlinVersion\|android.kotlinVersion" \
+            android --include="*.gradle" \
+            --include="*.properties" || true
 
-      # 10. Build APK
-      - name: Build APK
+      - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace
 
-      # 11. Verify APK
       - name: Verify APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -114,9 +128,9 @@ jobs:
             exit 1
           fi
 
+          echo "APK successfully generated:"
           ls -lh "$APK"
 
-      # 12. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
