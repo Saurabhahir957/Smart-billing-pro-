@@ -22,9 +22,9 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "20"
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -34,7 +34,6 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Accept Android SDK Licenses
-        shell: bash
         run: |
           set +o pipefail
           yes | sdkmanager --licenses
@@ -48,38 +47,36 @@ jobs:
             "build-tools;35.0.0"
 
       - name: Extract Project ZIP
-        shell: bash
         run: |
           set -e
 
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: No project ZIP found!"
-            ls -la
+            echo "ERROR: Project ZIP not found"
             exit 1
           fi
 
           mkdir -p extracted
-          unzip -oq "$ZIP_FILE" -d extracted
+          unzip -q "$ZIP_FILE" -d extracted
 
-          echo "Extracted files:"
-          find extracted -maxdepth 4 -type f | head -100
-
-          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/extracted" \
+          PACKAGE_JSON=$(find extracted \
             -type f \
             -name package.json \
             -not -path '*/node_modules/*' \
-            -print -quit | xargs -r dirname)
+            -print -quit)
 
-          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/package.json" ]; then
-            echo "ERROR: package.json not found inside ZIP!"
+          if [ -z "$PACKAGE_JSON" ]; then
+            echo "ERROR: package.json not found inside ZIP"
             exit 1
           fi
 
+          PROJECT_DIR=$(dirname "$PACKAGE_JSON")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project directory: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
       - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
@@ -98,29 +95,56 @@ jobs:
 
       - name: Fix Kotlin Compatibility
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
         run: |
-          set -e
+          python3 - <<'PY'
+          import os
 
-          echo "Searching Kotlin configuration..."
+          count = 0
+          extensions = (".gradle", ".kts", ".toml", ".properties")
 
-          grep -RIl \
-            --include='*.gradle' \
-            --include='*.gradle.kts' \
-            --include='*.toml' \
-            --include='*.properties' \
-            '1.9.24' android | while read -r file; do
-              sed -i 's/1\.9\.24/1.9.25/g' "$file"
-          done
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [
+                  d for d in dirs
+                  if d not in (".git", ".gradle", "build", ".expo", "dist")
+              ]
 
-          echo "Checking Kotlin version references:"
-          grep -R "1.9.24\|1.9.25" android || true
+              for filename in files:
+                  if not filename.endswith(extensions):
+                      continue
+
+                  path = os.path.join(root, filename)
+
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          content = f.read()
+
+                      updated = content.replace("1.9.24", "1.9.25")
+
+                      if updated != content:
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(updated)
+
+                          print("Updated:", path)
+                          count += 1
+
+                  except (UnicodeDecodeError, OSError):
+                      continue
+
+          print("Kotlin configuration files updated:", count)
+          PY
+
+          echo "Checking Kotlin configuration..."
+          grep -RIn "1.9.25\|1.9.24" android \
+            --include="*.gradle" \
+            --include="*.gradle.kts" \
+            --include="*.properties" \
+            --include="*.toml" || true
 
       - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon
 
       - name: Verify APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -128,11 +152,11 @@ jobs:
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated!"
+            echo "ERROR: APK was not generated"
             exit 1
           fi
 
-          echo "APK BUILD SUCCESSFUL!"
+          echo "APK generated successfully!"
           ls -lh "$APK"
 
       - name: Upload SMART BILLING PRO APK
