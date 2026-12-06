@@ -1,5 +1,5 @@
 
-name: Build SMART BILLING PRO APK
+name: Build SMART BILLING PRO RELEASE APK
 
 on:
   workflow_dispatch:
@@ -33,13 +33,11 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK Licenses
+      - name: Accept Android Licenses
         run: |
-          set +o pipefail
-          yes | sdkmanager --licenses
-          set -o pipefail
+          yes | sdkmanager --licenses || true
 
-      - name: Install Android SDK Packages
+      - name: Install Android SDK
         run: |
           sdkmanager --install \
             "platform-tools" \
@@ -53,7 +51,7 @@ jobs:
           ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Project ZIP not found"
+            echo "Project ZIP not found"
             exit 1
           fi
 
@@ -61,22 +59,19 @@ jobs:
           unzip -q "$ZIP_FILE" -d extracted
 
           PACKAGE_JSON=$(find extracted \
-            -type f \
-            -name package.json \
+            -type f -name package.json \
             -not -path '*/node_modules/*' \
             -print -quit)
 
           if [ -z "$PACKAGE_JSON" ]; then
-            echo "ERROR: package.json not found inside ZIP"
+            echo "package.json not found"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$PACKAGE_JSON")
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Project found: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
+          echo "Project: $PROJECT_DIR"
 
       - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
@@ -99,71 +94,50 @@ jobs:
           python3 - <<'PY'
           import os
 
-          count = 0
-          extensions = (".gradle", ".kts", ".toml", ".properties")
+          for root, dirs, files in os.walk("android"):
+              dirs[:] = [d for d in dirs if d not in
+                         ("build", ".gradle")]
 
-          for root, dirs, files in os.walk("."):
-              dirs[:] = [
-                  d for d in dirs
-                  if d not in (".git", ".gradle", "build", ".expo", "dist")
-              ]
-
-              for filename in files:
-                  if not filename.endswith(extensions):
-                      continue
-
-                  path = os.path.join(root, filename)
-
-                  try:
-                      with open(path, "r", encoding="utf-8") as f:
-                          content = f.read()
-
-                      updated = content.replace("1.9.24", "1.9.25")
-
-                      if updated != content:
-                          with open(path, "w", encoding="utf-8") as f:
-                              f.write(updated)
-
-                          print("Updated:", path)
-                          count += 1
-
-                  except (UnicodeDecodeError, OSError):
-                      continue
-
-          print("Kotlin configuration files updated:", count)
+              for name in files:
+                  if name.endswith((".gradle", ".gradle.kts",
+                                    ".properties", ".toml")):
+                      path = os.path.join(root, name)
+                      try:
+                          with open(path, encoding="utf-8") as f:
+                              old = f.read()
+                          new = old.replace("1.9.24", "1.9.25")
+                          if new != old:
+                              with open(path, "w", encoding="utf-8") as f:
+                                  f.write(new)
+                              print("Updated:", path)
+                      except (OSError, UnicodeError):
+                          pass
           PY
 
-          echo "Checking Kotlin configuration..."
-          grep -RIn "1.9.25\|1.9.24" android \
-            --include="*.gradle" \
-            --include="*.gradle.kts" \
-            --include="*.properties" \
-            --include="*.toml" || true
-
-      - name: Build Debug APK
+      - name: Build RELEASE APK
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Verify APK
+      - name: Verify Release APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK="android/app/build/outputs/apk/release/app-release.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated"
+            echo "Release APK not generated"
+            find android/app/build/outputs -type f -name "*.apk"
             exit 1
           fi
 
-          echo "APK generated successfully!"
           ls -lh "$APK"
 
-      - name: Upload SMART BILLING PRO APK
+      - name: Upload Final APK
         uses: actions/upload-artifact@v4
         with:
-          name: SMART-BILLING-PRO-APK
-          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          name: SMART-BILLING-PRO-FINAL-APK
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
           
