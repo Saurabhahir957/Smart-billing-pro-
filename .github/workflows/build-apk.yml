@@ -4,7 +4,11 @@ name: Build SMART BILLING PRO APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -12,12 +16,40 @@ jobs:
     timeout-minutes: 60
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and Extract Project ZIP
+      # 2. Setup Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # 3. Setup Java
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 4. Setup Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      # 5. Install Android packages
+      - name: Install Android SDK Packages
         run: |
-          ZIP_FILE=$(find . -maxdepth 1 -iname "*.zip" -type f | head -n 1)
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      # 6. Find and extract project ZIP
+      - name: Extract Project ZIP
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
 
           if [ -z "$ZIP_FILE" ]; then
             echo "ERROR: Project ZIP not found"
@@ -27,9 +59,10 @@ jobs:
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_DIR=$(find extracted -name package.json \
+          PROJECT_DIR=$(find extracted \
+            -type f -name package.json \
             -not -path '*/node_modules/*' \
-            -type f | head -n 1 | xargs dirname)
+            -print -quit | xargs dirname)
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: package.json not found"
@@ -38,56 +71,52 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+          echo "Project found: $PROJECT_DIR"
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Packages
-        run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-          yes | sdkmanager --licenses || true
-
+      # 7. Install project dependencies
       - name: Install Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: npm install --legacy-peer-deps
 
+      # 8. Generate Android project
       - name: Generate Android Project
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx expo prebuild --platform android --clean
 
+      # 9. Fix Kotlin compatibility
       - name: Fix Kotlin Version
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          echo "Searching for Kotlin 1.9.24..."
-
           find android -type f \( \
             -name "*.gradle" -o \
-            -name "*.gradle.kts" \
+            -name "*.gradle.kts" -o \
+            -name "gradle.properties" \
           \) -exec sed -i 's/1\.9\.24/1.9.25/g' {} +
 
-          echo "Checking Kotlin configuration:"
-          grep -R "kotlin" android/build.gradle android/gradle.properties || true
+          echo "Kotlin configuration:"
+          grep -R "1.9.25" android || true
 
+      # 10. Build APK
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      # 11. Verify APK
+      - name: Verify APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK not generated"
+            exit 1
+          fi
+
+          ls -lh "$APK"
+
+      # 12. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
